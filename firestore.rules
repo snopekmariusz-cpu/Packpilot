@@ -1,0 +1,44 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+ function signed(){return request.auth != null;}
+ function verified(){return signed() && request.auth.token.email_verified == true;}
+ function trip(t){return /databases/$(database)/documents/trips/$(t);}
+ function member(t,u){return /databases/$(database)/documents/trips/$(t)/members/$(u);}
+ function mine(t){return get(member(t,request.auth.uid)).data;}
+ function owner(t){return signed() && get(trip(t)).data.ownerUid == request.auth.uid;}
+ function ownerAfter(t){return verified() && getAfter(trip(t)).data.ownerUid == request.auth.uid;}
+ function allowed(t,l){return signed() && (owner(t) || (exists(member(t,request.auth.uid)) && l in mine(t).lists));}
+ function invite(c){return /databases/$(database)/documents/invites/$(c);}
+ function validJoin(t,u){let i=get(invite(request.resource.data.invite)).data; let after=getAfter(invite(request.resource.data.invite)).data; return verified() && u==request.auth.uid && i.trip==t && i.email==request.auth.token.email.lower() && i.used==false && i.expires>request.time.toMillis() && after.used==true && after.usedBy==u && request.resource.data.uid==u && request.resource.data.role==i.role && request.resource.data.lists==i.lists;}
+ match /trips/{t} {
+ allow create: if verified() && request.resource.data.ownerUid==request.auth.uid;
+ allow read: if signed() && (owner(t)||exists(member(t,request.auth.uid)));
+ allow update: if owner(t) && request.resource.data.ownerUid==resource.data.ownerUid;
+ match /members/{u} {
+ allow read: if signed() && (u==request.auth.uid || owner(t));
+ allow create: if (ownerAfter(t) && u==request.auth.uid && request.resource.data.role=='owner') || validJoin(t,u);
+ allow delete: if owner(t) && u!=request.auth.uid;
+ }
+ match /lists/{l}/events/{e} {
+ allow read: if allowed(t,l);
+ allow create: if allowed(t,l) && (owner(t)||mine(t).role in ['pack','edit']) && request.resource.data.actorUid==request.auth.uid && !get(trip(t)).data.archived;
+ }
+ match /lists/{l}/items/{i} {
+ allow read: if allowed(t,l);
+ allow create: if request.resource.data.owner==l && (ownerAfter(t) || (allowed(t,l)&&mine(t).role=='edit'&&request.resource.data.actorUid==request.auth.uid));
+ allow update: if request.resource.data.owner==l && !get(trip(t)).data.archived && allowed(t,l) && request.resource.data.actorUid==request.auth.uid && (owner(t)||mine(t).role=='edit'||(mine(t).role=='pack' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['packed','returned','by','actorUid','at','lastAction'])));
+ }
+ }
+ match /users/{u}/trips/{t} {
+ allow read,delete: if signed()&&u==request.auth.uid;
+ allow create,update: if signed()&&u==request.auth.uid&&existsAfter(member(t,u));
+ }
+ match /invites/{c} {
+ allow create: if verified()&&owner(request.resource.data.trip)&&request.resource.data.used==false&&request.resource.data.role in ['view','pack','edit'];
+ allow get: if verified()&&(owner(resource.data.trip)||resource.data.email==request.auth.token.email.lower());
+ allow update: if verified()&&resource.data.email==request.auth.token.email.lower()&&resource.data.used==false&&resource.data.expires>request.time.toMillis()&&request.resource.data.used==true&&request.resource.data.usedBy==request.auth.uid&&request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used','usedBy']);
+ allow delete: if owner(resource.data.trip);
+ }
+ }
+}
